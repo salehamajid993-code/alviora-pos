@@ -1,86 +1,98 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { UserCog, Plus, Trash2 } from "lucide-react";
+import {
+  UserPlus,
+  Users,
+  Trash2,
+  Lock,
+  ShieldCheck,
+  Clock,
+} from "lucide-react";
+import { useTenant } from "@/components/tenant/TenantProvider";
+import { canPerform, getRoleLabel } from "@/lib/rbac";
+
+export const STAFF_STORAGE_KEY = "alviora_pos_staff_v1";
 
 export interface StaffMember {
   id: string;
   name: string;
   role: string;
   shift: string;
-  status: "Active" | "Off Duty";
+  status: string;
 }
 
-export const STAFF_STORAGE_KEY = "alviora_pos_staff_v1";
-
-const defaultStaff: StaffMember[] = [
+const DEFAULT_STAFF: StaffMember[] = [
   {
     id: "STF-01",
-    name: "Aarav Sen",
-    role: "Store Manager",
-    shift: "Morning (9 AM - 5 PM)",
-    status: "Active",
-  },
-  {
-    id: "STF-02",
-    name: "Riya Das",
-    role: "Billing Cashier",
-    shift: "Evening (2 PM - 10 PM)",
+    name: "Workspace Owner",
+    role: "Owner",
+    shift: "Full Day",
     status: "Active",
   },
 ];
 
-export default function StaffPage() {
-  const [staff, setStaff] = useState<StaffMember[]>([]);
-  const [loaded, setLoaded] = useState(false);
+function readStaffLocal(): StaffMember[] {
+  if (typeof window === "undefined") return DEFAULT_STAFF;
+  try {
+    const raw = window.localStorage.getItem(STAFF_STORAGE_KEY);
+    if (!raw) return DEFAULT_STAFF;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_STAFF;
+  } catch {
+    return DEFAULT_STAFF;
+  }
+}
+
+function writeStaffLocal(list: StaffMember[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export default function StaffManagementPage() {
+  const { activeTenant, activeRole } = useTenant();
+  const canManageStaff = canPerform(activeRole, "manage_staff");
+  const canDelete = canPerform(activeRole, "delete_records");
+
+  const [staffList, setStaffList] = useState<StaffMember[]>(DEFAULT_STAFF);
   const [name, setName] = useState("");
-  const [role, setRole] = useState("Billing Cashier");
+  const [role, setRole] = useState("Cashier");
   const [shift, setShift] = useState("Morning (9 AM - 5 PM)");
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(STAFF_STORAGE_KEY);
-      if (saved) {
-        setStaff(JSON.parse(saved));
-      } else {
-        setStaff(defaultStaff);
-        localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(defaultStaff));
-      }
-    } catch {
-      setStaff(defaultStaff);
-    } finally {
-      setLoaded(true);
-    }
+    setStaffList(readStaffLocal());
   }, []);
 
-  useEffect(() => {
-    if (!loaded) return;
-    try {
-      localStorage.setItem(STAFF_STORAGE_KEY, JSON.stringify(staff));
-    } catch {
-      // ignore storage errors
-    }
-  }, [staff, loaded]);
+  const persist = (next: StaffMember[]) => {
+    setStaffList(next);
+    writeStaffLocal(next);
+  };
 
   const handleAddStaff = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!canManageStaff || !name.trim()) return;
 
+    const nextId = `STF-${String(staffList.length + 1).padStart(2, "0")}`;
     const newMember: StaffMember = {
-      id: `STF-${String(Date.now()).slice(-3)}`,
+      id: nextId,
       name: name.trim(),
       role,
       shift,
       status: "Active",
     };
 
-    setStaff((prev) => [newMember, ...prev]);
+    persist([...staffList, newMember]);
     setName("");
   };
 
   const toggleStatus = (id: string) => {
-    setStaff((prev) =>
-      prev.map((m) =>
+    if (!canManageStaff) return;
+    persist(
+      staffList.map((m) =>
         m.id === id
           ? { ...m, status: m.status === "Active" ? "Off Duty" : "Active" }
           : m
@@ -89,65 +101,90 @@ export default function StaffPage() {
   };
 
   const handleDelete = (id: string) => {
-    setStaff((prev) => prev.filter((m) => m.id !== id));
+    if (!canManageStaff || !canDelete) return;
+    persist(staffList.filter((m) => m.id !== id));
   };
 
   return (
     <div className="space-y-6">
-      <div className="rounded-2xl border border-slate-200 bg-white p-5">
-        <div className="mb-4 flex items-center gap-2">
-          <UserCog className="h-5 w-5 text-blue-600" />
-          <h2 className="text-lg font-bold text-slate-900">Add Staff Member</h2>
+      {!canManageStaff && (
+        <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3.5 text-xs text-amber-900">
+          <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <div>
+            <p className="font-semibold">
+              View-Only Staff Directory ({getRoleLabel(activeRole)})
+            </p>
+            <p className="mt-0.5 text-amber-800">
+              Only Owners and Managers can add staff members, change shift
+              statuses, or remove records.
+            </p>
+          </div>
         </div>
+      )}
 
+      {canManageStaff && (
         <form
           onSubmit={handleAddStaff}
-          className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4"
+          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
         >
-          <input
-            type="text"
-            placeholder="Staff full name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-cyan-500 focus:outline-none"
-          />
+          <div className="mb-4 flex items-center gap-2">
+            <UserPlus className="h-4.5 w-4.5 text-cyan-600" />
+            <h3 className="text-sm font-bold text-slate-900">
+              Add Team Member ({activeTenant?.business_name || "Workspace"})
+            </h3>
+          </div>
 
-          <select
-            value={role}
-            onChange={(e) => setRole(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm focus:border-cyan-500 focus:outline-none"
-          >
-            <option value="Store Manager">Store Manager</option>
-            <option value="Billing Cashier">Billing Cashier</option>
-            <option value="Floor Server">Floor Server</option>
-            <option value="Inventory Lead">Inventory Lead</option>
-          </select>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Staff full name"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-cyan-500 focus:bg-white focus:outline-none"
+            />
 
-          <select
-            value={shift}
-            onChange={(e) => setShift(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm focus:border-cyan-500 focus:outline-none"
-          >
-            <option value="Morning (9 AM - 5 PM)">Morning (9 AM - 5 PM)</option>
-            <option value="Evening (2 PM - 10 PM)">Evening (2 PM - 10 PM)</option>
-            <option value="Full Day">Full Day</option>
-          </select>
+            <select
+              value={role}
+              onChange={(e) => setRole(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-cyan-500 focus:bg-white focus:outline-none"
+            >
+              <option value="Manager">Manager</option>
+              <option value="Cashier">Cashier</option>
+              <option value="Staff">Staff / Kitchen</option>
+            </select>
 
-          <button
-            type="submit"
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 px-4 py-2.5 text-sm font-semibold text-white hover:opacity-95"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Add Staff</span>
-          </button>
+            <input
+              type="text"
+              value={shift}
+              onChange={(e) => setShift(e.target.value)}
+              placeholder="Shift timing"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-cyan-500 focus:bg-white focus:outline-none"
+            />
+
+            <button
+              type="submit"
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#060D1F] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-slate-800"
+            >
+              <UserPlus className="h-4 w-4 text-cyan-400" />
+              <span>Add Staff</span>
+            </button>
+          </div>
         </form>
-      </div>
+      )}
 
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
-        <div className="border-b border-slate-100 px-5 py-4">
-          <h3 className="text-base font-bold text-slate-900">
-            Team Members ({staff.length})
-          </h3>
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+          <div className="flex items-center gap-2">
+            <Users className="h-4.5 w-4.5 text-slate-700" />
+            <h3 className="text-sm font-bold text-slate-900">
+              Active Staff & Roles ({staffList.length})
+            </h3>
+          </div>
+          <span className="inline-flex items-center gap-1 rounded-full bg-cyan-50 px-2.5 py-1 text-[11px] font-semibold text-cyan-800">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Your Role: {getRoleLabel(activeRole)}
+          </span>
         </div>
 
         <div className="overflow-x-auto">
@@ -159,11 +196,11 @@ export default function StaffPage() {
                 <th className="px-5 py-3">Role</th>
                 <th className="px-5 py-3">Shift</th>
                 <th className="px-5 py-3">Status</th>
-                <th className="px-5 py-3 text-right">Action</th>
+                {canManageStaff && <th className="px-5 py-3 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {staff.map((member) => (
+              {staffList.map((member) => (
                 <tr key={member.id} className="hover:bg-slate-50/70">
                   <td className="px-5 py-3.5 font-mono text-xs text-slate-500">
                     {member.id}
@@ -171,31 +208,45 @@ export default function StaffPage() {
                   <td className="px-5 py-3.5 font-semibold text-slate-900">
                     {member.name}
                   </td>
-                  <td className="px-5 py-3.5 text-slate-600">{member.role}</td>
-                  <td className="px-5 py-3.5 text-slate-600">{member.shift}</td>
+                  <td className="px-5 py-3.5">
+                    <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
+                      {member.role}
+                    </span>
+                  </td>
+                  <td className="px-5 py-3.5 text-xs text-slate-600">
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="h-3.5 w-3.5 text-slate-400" />
+                      {member.shift}
+                    </span>
+                  </td>
                   <td className="px-5 py-3.5">
                     <button
                       type="button"
+                      disabled={!canManageStaff}
                       onClick={() => toggleStatus(member.id)}
-                      className={`rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ${
+                      className={`rounded-full px-2.5 py-1 text-xs font-semibold transition ${
                         member.status === "Active"
-                          ? "bg-emerald-50 text-emerald-700 ring-emerald-600/20"
-                          : "bg-slate-100 text-slate-600 ring-slate-300/60"
-                      }`}
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-slate-100 text-slate-600"
+                      } ${canManageStaff ? "cursor-pointer hover:opacity-80" : "cursor-default"}`}
                     >
                       {member.status}
                     </button>
                   </td>
-                  <td className="px-5 py-3.5 text-right">
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(member.id)}
-                      className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-50"
-                      aria-label={`Delete ${member.name}`}
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </td>
+                  {canManageStaff && (
+                    <td className="px-5 py-3.5 text-right">
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(member.id)}
+                          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                          title="Remove staff"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
