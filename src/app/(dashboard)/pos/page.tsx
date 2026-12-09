@@ -25,12 +25,15 @@ import {
   PRODUCTS_STORAGE_KEY,
   CATEGORIES_STORAGE_KEY,
   ORDERS_STORAGE_KEY,
+  TABLES_STORAGE_KEY,
   STOCK_MOVEMENTS_STORAGE_KEY,
   readLocal,
   writeLocal,
   type ProductItem,
   type CategoryItem,
   type OrderRecord,
+  type OrderType,
+  type RestaurantTable,
   type StockMovementRecord,
 } from "@/lib/pos-store";
 import {
@@ -146,6 +149,10 @@ export default function PosBillingPage() {
 
   const [cart, setCart] = useState<PosCartLine[]>([]);
   const [customerName, setCustomerName] = useState<string>("Walk-in Customer");
+  const [orderType, setOrderType] = useState<OrderType>("Dine-in");
+  const [selectedTableNo, setSelectedTableNo] = useState<string>("T-01");
+  const [fulfillmentNote, setFulfillmentNote] = useState<string>("");
+  const [availableTables, setAvailableTables] = useState<RestaurantTable[]>([]);
   const [orderDiscountType, setOrderDiscountType] =
     useState<DiscountType>("percent");
   const [orderDiscountValue, setOrderDiscountValue] = useState<number>(0);
@@ -480,10 +487,18 @@ export default function PosBillingPage() {
       const orderStatus: "Completed" | "Pending Payment" =
         paymentSummary.isFullyPaidConfirmed ? "Completed" : "Pending Payment";
 
-      const existingOrders = readLocal<OrderRecord[]>(ORDERS_STORAGE_KEY, []);
+      const loadedTables = readLocal<RestaurantTable[]>(TABLES_STORAGE_KEY, []);
+    if (Array.isArray(loadedTables) && loadedTables.length > 0) {
+      setAvailableTables(loadedTables.filter((t) => !t.mergedIntoTableId));
+    }
+    const existingOrders = readLocal<OrderRecord[]>(ORDERS_STORAGE_KEY, []);
       const newOrder: OrderRecord = {
         id: invoiceNo,
         idempotencyKey: checkoutKey,
+        orderType,
+        tenantId: activeTenant?.id,
+        tableNumber: orderType === "Dine-in" ? selectedTableNo : undefined,
+        fulfillmentNote: fulfillmentNote.trim() || undefined,
         customer: customerName.trim() || "Walk-in Customer",
         itemsCount: billing.items.reduce((sum, i) => sum + i.qty, 0),
         total: billing.grandTotal,
@@ -742,7 +757,66 @@ export default function PosBillingPage() {
               )}
             </div>
 
-            <div className="mt-3">
+            <div className="mt-3 space-y-2.5">
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                  Order Type
+                </label>
+                <div className="grid grid-cols-5 gap-1">
+                  {(["Dine-in", "Takeaway", "Pickup", "Delivery", "POS"] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setOrderType(t)}
+                      className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition ${
+                        orderType === t
+                          ? "bg-[#060D1F] text-white"
+                          : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                      }`}
+                    >
+                      {t}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {orderType === "Dine-in" && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    Table Assignment
+                  </label>
+                  <select
+                    value={selectedTableNo}
+                    onChange={(e) => setSelectedTableNo(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-900"
+                  >
+                    {(availableTables.length > 0
+                      ? availableTables
+                      : [{ id: "TBL-01", tableNumber: "T-01", name: "Main Table", status: "Available" } as RestaurantTable]
+                    ).map((tbl) => (
+                      <option key={tbl.id} value={tbl.tableNumber}>
+                        {tbl.tableNumber} — {tbl.name} ({tbl.status})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {(orderType === "Pickup" || orderType === "Delivery" || orderType === "Takeaway") && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    {orderType === "Delivery" ? "Delivery Address / Slot" : "Pickup / Packaging Note"}
+                  </label>
+                  <input
+                    type="text"
+                    value={fulfillmentNote}
+                    onChange={(e) => setFulfillmentNote(e.target.value)}
+                    placeholder={orderType === "Delivery" ? "Street address or rider note" : "e.g. Packed in 2 bags"}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900"
+                  />
+                </div>
+              )}
+
               <label className="mb-1 block text-[11px] font-semibold text-slate-600">
                 Customer Label
               </label>

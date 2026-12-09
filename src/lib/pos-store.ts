@@ -1,3 +1,5 @@
+export type OrderType = "POS" | "Dine-in" | "Takeaway" | "Pickup" | "Delivery";
+
 export const STOCK_MOVEMENTS_STORAGE_KEY = "alviora_pos_stock_movements_v1";
 
 export type StockMovementType = "SALE" | "REFUND" | "CANCEL" | "ADJUSTMENT";
@@ -41,6 +43,10 @@ export interface CategoryItem {
 }
 
 export interface OrderRecord {
+  orderType?: OrderType;
+  tenantId?: string;
+  tableNumber?: string;
+  fulfillmentNote?: string;
   idempotencyKey?: string;
   items?: OrderItemSnapshot[];
   paymentSummary?: string;
@@ -102,4 +108,75 @@ export async function pingSupabase(): Promise<{
       message: "Could not reach Supabase endpoint",
     };
   }
+}
+
+export const FLOORS_STORAGE_KEY = "alviora_pos_restaurant_floors_v1";
+export const TABLES_STORAGE_KEY = "alviora_pos_restaurant_tables_v1";
+export const TABLE_BILLS_STORAGE_KEY = "alviora_pos_table_bills_v1";
+
+export type TableStatus = "Available" | "Occupied" | "Reserved";
+
+export interface RestaurantFloor {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+export interface TableBillLine {
+  id: string;
+  name: string;
+  price: number;
+  qty: number;
+  discountType?: "percent" | "fixed";
+  discountValue?: number;
+}
+
+export interface RestaurantTable {
+  id: string;
+  tableNumber: string;
+  name: string;
+  floorId: string;
+  seats: number;
+  status: TableStatus;
+  reservedFor?: string;
+  assignedOrderId?: string | null;
+  mergedIntoTableId?: string | null;
+  mergedTableIds?: string[];
+  currentBillItems?: TableBillLine[];
+  updatedAt: string;
+}
+
+export const KOT_STATIONS_STORAGE_KEY = "alviora_pos_kot_stations_v1";
+export const KOTS_STORAGE_KEY = "alviora_pos_kitchen_tickets_v1";
+
+export type KotStatus = "New" | "Preparing" | "Ready" | "Served" | "Cancelled";
+
+export interface KitchenStation {
+  id: string;
+  name: string;
+  code: string;
+}
+
+export interface KotLineItem {
+  id: string;
+  productId: string;
+  name: string;
+  qty: number;
+  stationId: string;
+  stationName: string;
+  prepNotes?: string;
+}
+
+export interface KitchenOrderTicket {
+  id: string;
+  kotNumber: string;
+  orderId: string;
+  orderType: OrderType;
+  tableNumber?: string;
+  customerName?: string;
+  isIncremental?: boolean;
+  status: KotStatus;
+  items: KotLineItem[];
+  createdAt: string;
+  updatedAt: string;
 }
