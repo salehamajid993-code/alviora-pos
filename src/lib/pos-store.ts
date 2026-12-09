@@ -1,3 +1,57 @@
+export const STOCK_MOVEMENTS_STORAGE_KEY = "alviora_pos_stock_movements_v1";
+
+export type StockMovementType = "SALE" | "REFUND" | "CANCEL" | "ADJUSTMENT";
+
+export interface OrderItemSnapshot {
+  id: string;
+  name: string;
+  qty: number;
+  price: number;
+  discountAmount?: number;
+  lineTotal: number;
+}
+
+export interface StockMovementRecord {
+  id: string;
+  productId: string;
+  productName: string;
+  type: StockMovementType;
+  delta: number;
+  resultingStock: number;
+  orderId?: string;
+  reason: string;
+  createdAt: string;
+}
+
+export const PRODUCTS_STORAGE_KEY = "alviora_pos_products_v1";
+export const CATEGORIES_STORAGE_KEY = "alviora_pos_categories_v1";
+export const ORDERS_STORAGE_KEY = "alviora_pos_orders_v1";
+
+export interface ProductItem {
+  id: string;
+  name: string;
+  category?: string;
+  price: number;
+  stock?: number;
+}
+
+export interface CategoryItem {
+  id?: string;
+  name: string;
+}
+
+export interface OrderRecord {
+  idempotencyKey?: string;
+  items?: OrderItemSnapshot[];
+  paymentSummary?: string;
+  id: string;
+  customer: string;
+  itemsCount: number;
+  total: number;
+  status: string;
+  date: string;
+}
+
 import { supabase, isSupabaseConfigured } from "./supabase";
 
 export function readLocal<T>(key: string, fallback: T): T {
