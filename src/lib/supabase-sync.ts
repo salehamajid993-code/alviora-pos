@@ -221,3 +221,202 @@ export async function pullSupabaseToLocal(): Promise<{
     };
   }
 }
+
+export async function syncPushTenantData(tenantId: string): Promise<{
+  ok: boolean;
+  message: string;
+}> {
+  if (!tenantId) {
+    return { ok: false, message: "No active business workspace selected." };
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      ok: false,
+      message: "Supabase not configured (saved in localStorage).",
+    };
+  }
+
+  try {
+    const categories = readLocal<string[]>(CATEGORIES_STORAGE_KEY, []);
+    const products = readLocal<
+      Array<{ name: string; category: string; price: number; stock: number }>
+    >(PRODUCTS_STORAGE_KEY, []);
+    const customers = readLocal<
+      Array<{ name: string; phone?: string; visits?: number; totalSpent?: number }>
+    >(CUSTOMERS_STORAGE_KEY, []);
+    const orders = readLocal<
+      Array<{
+        id: string;
+        customerName?: string;
+        subtotal?: number;
+        gst?: number;
+        total?: number;
+        itemsSummary?: string;
+      }>
+    >(ORDERS_STORAGE_KEY, []);
+
+    if (categories.length > 0) {
+      const { error } = await supabase
+        .from("categories")
+        .upsert(
+          categories.map((name) => ({ tenant_id: tenantId, name })),
+          { onConflict: "tenant_id,name" }
+        );
+      if (error) throw new Error(`categories: ${error.message}`);
+    }
+
+    if (products.length > 0) {
+      const { error } = await supabase.from("products").insert(
+        products.map((p) => ({
+          tenant_id: tenantId,
+          name: p.name,
+          category: p.category,
+          price: Number(p.price) || 0,
+          stock: Number(p.stock) || 0,
+        }))
+      );
+      if (error) throw new Error(`products: ${error.message}`);
+    }
+
+    if (customers.length > 0) {
+      const { error } = await supabase.from("customers").insert(
+        customers.map((c) => ({
+          tenant_id: tenantId,
+          name: c.name,
+          phone: c.phone && c.phone !== "-" ? c.phone : null,
+          visits: Number(c.visits) || 0,
+          total_spent: Number(c.totalSpent) || 0,
+        }))
+      );
+      if (error) throw new Error(`customers: ${error.message}`);
+    }
+
+    if (orders.length > 0) {
+      const { error } = await supabase.from("orders").insert(
+        orders.map((o) => ({
+          tenant_id: tenantId,
+          bill_number: String(o.id),
+          customer_name: o.customerName || "Walk-in Guest",
+          subtotal: Number(o.subtotal) || 0,
+          gst: Number(o.gst) || 0,
+          total: Number(o.total) || 0,
+          items_summary: o.itemsSummary || "",
+        }))
+      );
+      if (error) throw new Error(`orders: ${error.message}`);
+    }
+
+    return { ok: true, message: "Synced local POS data to tenant cloud!" };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : "Tenant cloud push failed.",
+    };
+  }
+}
+
+export async function syncPullTenantData(tenantId: string): Promise<{
+  ok: boolean;
+  message: string;
+}> {
+  if (!tenantId) {
+    return { ok: false, message: "No active business workspace selected." };
+  }
+  if (!isSupabaseConfigured || !supabase) {
+    return { ok: false, message: "Supabase not configured." };
+  }
+
+  try {
+    const [catRes, prodRes, custRes, ordRes] = await Promise.all([
+      supabase.from("categories").select("name").eq("tenant_id", tenantId),
+      supabase.from("products").select("*").eq("tenant_id", tenantId),
+      supabase.from("customers").select("*").eq("tenant_id", tenantId),
+      supabase.from("orders").select("*").eq("tenant_id", tenantId),
+    ]);
+
+    if (catRes.error) throw catRes.error;
+    if (prodRes.error) throw prodRes.error;
+    if (custRes.error) throw custRes.error;
+    if (ordRes.error) throw ordRes.error;
+
+    if (catRes.data && catRes.data.length > 0) {
+      writeLocal(
+        CATEGORIES_STORAGE_KEY,
+        catRes.data.map((c: { name: string }) => c.name)
+      );
+    }
+
+    if (prodRes.data && prodRes.data.length > 0) {
+      writeLocal(
+        PRODUCTS_STORAGE_KEY,
+        prodRes.data.map(
+          (p: {
+            id: string;
+            name: string;
+            category: string;
+            price: number;
+            stock: number;
+          }) => ({
+            id: p.id,
+            name: p.name,
+            category: p.category,
+            price: Number(p.price) || 0,
+            stock: Number(p.stock) || 0,
+          })
+        )
+      );
+    }
+
+    if (custRes.data && custRes.data.length > 0) {
+      writeLocal(
+        CUSTOMERS_STORAGE_KEY,
+        custRes.data.map(
+          (c: {
+            id: string;
+            name: string;
+            phone: string | null;
+            visits: number;
+            total_spent: number;
+          }) => ({
+            id: c.id,
+            name: c.name,
+            phone: c.phone || "-",
+            visits: Number(c.visits) || 0,
+            totalSpent: Number(c.total_spent) || 0,
+          })
+        )
+      );
+    }
+
+    if (ordRes.data && ordRes.data.length > 0) {
+      writeLocal(
+        ORDERS_STORAGE_KEY,
+        ordRes.data.map(
+          (o: {
+            id: string;
+            bill_number: string;
+            customer_name: string;
+            subtotal: number;
+            gst: number;
+            total: number;
+            items_summary: string;
+          }) => ({
+            id: o.bill_number || o.id,
+            customerName: o.customer_name || "Walk-in Guest",
+            subtotal: Number(o.subtotal) || 0,
+            gst: Number(o.gst) || 0,
+            total: Number(o.total) || 0,
+            itemsSummary: o.items_summary || "",
+          })
+        )
+      );
+    }
+
+    return { ok: true, message: "Pulled tenant records into local POS store!" };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : "Tenant cloud pull failed.",
+    };
+  }
+}

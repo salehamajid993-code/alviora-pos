@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { Inter, Plus_Jakarta_Sans } from "next/font/google";
 import "./globals.css";
+import { AuthProvider } from "@/components/auth/AuthProvider";
+import { TenantProvider } from "@/components/tenant/TenantProvider";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -9,13 +11,12 @@ const inter = Inter({
 
 const plusJakarta = Plus_Jakarta_Sans({
   subsets: ["latin"],
-  variable: "--font-jakarta",
+  variable: "--font-plus-jakarta",
 });
 
 export const metadata: Metadata = {
-  title: "ALVIORA POS | Cloud Point of Sale by Alviora Technologies",
-  description:
-    "All-in-one multi-business Point of Sale, Inventory, and Analytics platform by Alviora Technologies.",
+  title: "ALVIORA POS — Multi-Tenant SaaS POS",
+  description: "Billing, inventory, orders, and multi-tenant business management.",
 };
 
 export default function RootLayout({
@@ -26,7 +27,9 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${inter.variable} ${plusJakarta.variable}`}>
       <body className="bg-slate-50 font-sans text-slate-900 antialiased selection:bg-cyan-500/20 selection:text-blue-900">
-        {children}
+        <AuthProvider>
+          <TenantProvider>{children}</TenantProvider>
+        </AuthProvider>
       </body>
     </html>
   );
