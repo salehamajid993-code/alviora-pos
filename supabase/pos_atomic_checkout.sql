@@ -1,35 +1,3 @@
--- Atomic POS Checkout RPC with Tenant RBAC Check, Idempotency & Stock Deduction
--- Note: Does NOT disable Row Level Security (RLS).
-
-create table if not exists public.stock_movements (
-  id uuid primary key default gen_random_uuid(),
-  tenant_id uuid not null references public.tenants(id) on delete cascade,
-  product_id text not null,
-  product_name text not null,
-  order_id text,
-  movement_type text not null check (movement_type in ('SALE', 'REFUND', 'CANCEL', 'ADJUSTMENT')),
-  delta integer not null,
-  resulting_stock integer not null,
-  reason text,
-  created_by uuid references auth.users(id) on delete set null,
-  created_at timestamptz not null default now()
-);
-
-alter table public.stock_movements enable row level security;
-
-drop policy if exists "stock_movements_select_member" on public.stock_movements;
-create policy "stock_movements_select_member" on public.stock_movements
-  for select to authenticated
-  using (tenant_id is not null and public.is_tenant_member(tenant_id));
-
-drop policy if exists "stock_movements_insert_billing" on public.stock_movements;
-create policy "stock_movements_insert_billing" on public.stock_movements
-  for insert to authenticated
-  with check (
-    tenant_id is not null
-    and public.has_tenant_role(tenant_id, array['owner', 'manager', 'cashier'])
-  );
-
 create or replace function public.process_pos_checkout(
   p_tenant_id uuid,
   p_invoice_no text,
@@ -50,9 +18,14 @@ declare
   v_item jsonb;
   v_prod_id text;
   v_prod_name text;
+  v_db_price numeric;
   v_qty integer;
   v_current_stock integer;
   v_new_stock integer;
+  v_computed_subtotal numeric := 0;
+  v_computed_items_count integer := 0;
+  v_final_total numeric;
+  v_final_items_count integer;
 begin
   if v_uid is null then
     raise exception 'Authentication required';
@@ -62,39 +35,64 @@ begin
     raise exception 'Insufficient permissions for POS checkout';
   end if;
 
-  -- Idempotency check by tenant + idempotency key
-  if p_idempotency_key is not null and length(trim(p_idempotency_key)) > 0 then
-    select id into v_existing_id
-    from public.orders
-    where tenant_id = p_tenant_id
-      and idempotency_key = p_idempotency_key
-    limit 1;
-
-    if v_existing_id is not null then
-      return jsonb_build_object(
-        'ok', true,
-        'duplicate', true,
-        'order_id', v_existing_id
-      );
-    end if;
+  if p_invoice_no is null or btrim(p_invoice_no) = '' then
+    raise exception 'Invoice number is required';
   end if;
 
-  -- Lock & validate product stock atomically
-  for v_item in select * from jsonb_array_elements(coalesce(p_items, '[]'::jsonb))
-  loop
-    v_prod_id := coalesce(v_item->>'id', '');
-    v_prod_name := coalesce(v_item->>'name', v_prod_id);
-    v_qty := greatest(0, coalesce((v_item->>'qty')::integer, 0));
+  if p_idempotency_key is null or btrim(p_idempotency_key) = '' then
+    raise exception 'Idempotency key is required';
+  end if;
 
-    if v_qty > 0 and v_prod_id <> '' then
-      select coalesce(stock, 0)
-      into v_current_stock
+  if p_items is null or jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then
+    raise exception 'At least one order item is required';
+  end if;
+
+  -- Idempotency check by tenant + idempotency key
+  select id into v_existing_id
+  from public.orders
+  where tenant_id = p_tenant_id
+    and idempotency_key = p_idempotency_key
+  limit 1;
+
+  if v_existing_id is not null then
+    return jsonb_build_object(
+      'ok', true,
+      'duplicate', true,
+      'order_id', v_existing_id
+    );
+  end if;
+
+  -- Lock products, validate quantities & stock, compute authoritative subtotal & item count
+  for v_item in select * from jsonb_array_elements(p_items)
+  loop
+    v_prod_id := coalesce(v_item->>'product_id', v_item->>'id', '');
+    v_qty := coalesce((v_item->>'qty')::integer, (v_item->>'quantity')::integer, 0);
+
+    if v_qty <= 0 then
+      raise exception 'Invalid item quantity: %', v_qty;
+    end if;
+
+    v_computed_items_count := v_computed_items_count + v_qty;
+
+    if v_prod_id <> '' then
+      select name, price, stock
+      into v_prod_name, v_db_price, v_current_stock
       from public.products
       where tenant_id = p_tenant_id
         and id::text = v_prod_id
       for update;
 
-      if found then
+      if not found then
+        raise exception 'Product not found in tenant catalog: %', v_prod_id;
+      end if;
+
+      if v_db_price is null or v_db_price < 0 then
+        raise exception 'Invalid catalog price for product: %', v_prod_id;
+      end if;
+
+      v_computed_subtotal := v_computed_subtotal + (v_db_price * v_qty);
+
+      if v_current_stock is not null then
         if v_current_stock < v_qty then
           raise exception 'Insufficient stock for % (available: %, requested: %)', v_prod_name, v_current_stock, v_qty;
         end if;
@@ -113,20 +111,44 @@ begin
           'SALE', -v_qty, v_new_stock, 'Atomic POS Checkout', v_uid
         );
       end if;
+    else
+      v_db_price := coalesce((v_item->>'price')::numeric, -1);
+      if v_db_price < 0 then
+        raise exception 'Invalid item price';
+      end if;
+      v_computed_subtotal := v_computed_subtotal + (v_db_price * v_qty);
     end if;
   end loop;
+
+  v_computed_subtotal := round(v_computed_subtotal::numeric, 2);
+
+  if p_total is not null then
+    if p_total < 0 or abs(p_total - v_computed_subtotal) > 0.05 then
+      raise exception 'Order total mismatch (expected: %, provided: %)', v_computed_subtotal, p_total;
+    end if;
+    v_final_total := round(p_total::numeric, 2);
+  else
+    v_final_total := v_computed_subtotal;
+  end if;
+
+  if p_items_count is not null and p_items_count > 0 and p_items_count <> v_computed_items_count then
+    raise exception 'Items count mismatch (expected: %, provided: %)', v_computed_items_count, p_items_count;
+  end if;
+  v_final_items_count := v_computed_items_count;
 
   insert into public.orders (
     id, tenant_id, idempotency_key, customer, items_count, total, status, created_by
   ) values (
     p_invoice_no, p_tenant_id, p_idempotency_key, p_customer_name,
-    p_items_count, p_total, p_status, v_uid
+    v_final_items_count, v_final_total, coalesce(nullif(btrim(p_status), ''), 'Completed'), v_uid
   );
 
   return jsonb_build_object(
     'ok', true,
     'duplicate', false,
-    'order_id', p_invoice_no
+    'order_id', p_invoice_no,
+    'total', v_final_total,
+    'items_count', v_final_items_count
   );
 end;
 $$;

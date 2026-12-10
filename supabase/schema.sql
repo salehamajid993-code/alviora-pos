@@ -327,3 +327,106 @@ create policy "staff_write_owner_manager" on public.staff
 -- Grant execute on RPC to authenticated users only
 revoke all on function public.create_business_workspace(text, text, text, text, text, text, text) from public;
 grant execute on function public.create_business_workspace(text, text, text, text, text, text, text) to authenticated;
+
+-- =========================================================
+-- RESTAURANT & CAFE MULTI-TENANT TABLES, INDEXES & RLS
+-- =========================================================
+
+create table if not exists public.floors (
+  id uuid primary key default gen_random_uuid(),
+  tenant_id uuid not null references public.tenants(id) on delete cascade,
+  name text not null,
+  sort_order int not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.tables (
+  id uuid primary key default gen_random_uuid(),
+  tenant_id uuid not null references public.tenants(id) on delete cascade,
+  floor_id uuid references public.floors(id) on delete set null,
+  table_code text not null,
+  capacity int not null default 4 check (capacity > 0),
+  status text not null default 'Available' check (status in ('Available', 'Occupied', 'Reserved', 'Cleaning')),
+  merged_into_table_id uuid references public.tables(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (tenant_id, table_code)
+);
+
+create table if not exists public.kitchen_stations (
+  id uuid primary key default gen_random_uuid(),
+  tenant_id uuid not null references public.tenants(id) on delete cascade,
+  name text not null,
+  station_type text not null default 'Kitchen',
+  is_active boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.kots (
+  id uuid primary key default gen_random_uuid(),
+  tenant_id uuid not null references public.tenants(id) on delete cascade,
+  order_id uuid references public.orders(id) on delete cascade,
+  table_id uuid references public.tables(id) on delete set null,
+  station_id uuid references public.kitchen_stations(id) on delete set null,
+  kot_number text not null,
+  status text not null default 'New' check (status in ('New', 'Preparing', 'Ready', 'Served', 'Cancelled')),
+  items jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.bills (
+  id uuid primary key default gen_random_uuid(),
+  tenant_id uuid not null references public.tenants(id) on delete cascade,
+  order_id uuid references public.orders(id) on delete set null,
+  table_id uuid references public.tables(id) on delete set null,
+  bill_number text not null,
+  subtotal numeric(12,2) not null default 0,
+  discount_amount numeric(12,2) not null default 0,
+  tax_amount numeric(12,2) not null default 0,
+  total_amount numeric(12,2) not null default 0,
+  paid_amount numeric(12,2) not null default 0,
+  payment_status text not null default 'Unpaid' check (payment_status in ('Unpaid', 'Partial', 'Paid', 'Refunded')),
+  payments jsonb not null default '[]'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_orders_tenant_created on public.orders (tenant_id, created_at desc);
+create index if not exists idx_products_tenant_category on public.products (tenant_id, category);
+create index if not exists idx_tables_tenant_status on public.tables (tenant_id, status);
+create index if not exists idx_kots_tenant_status_created on public.kots (tenant_id, status, created_at desc);
+create index if not exists idx_bills_tenant_status_created on public.bills (tenant_id, payment_status, created_at desc);
+
+alter table public.floors enable row level security;
+alter table public.tables enable row level security;
+alter table public.kitchen_stations enable row level security;
+alter table public.kots enable row level security;
+alter table public.bills enable row level security;
+
+drop policy if exists "floors_member_all" on public.floors;
+create policy "floors_member_all" on public.floors
+  for all using (public.is_tenant_member(tenant_id))
+  with check (public.is_tenant_member(tenant_id));
+
+drop policy if exists "tables_member_all" on public.tables;
+create policy "tables_member_all" on public.tables
+  for all using (public.is_tenant_member(tenant_id))
+  with check (public.is_tenant_member(tenant_id));
+
+drop policy if exists "kitchen_stations_member_all" on public.kitchen_stations;
+create policy "kitchen_stations_member_all" on public.kitchen_stations
+  for all using (public.is_tenant_member(tenant_id))
+  with check (public.is_tenant_member(tenant_id));
+
+drop policy if exists "kots_member_all" on public.kots;
+create policy "kots_member_all" on public.kots
+  for all using (public.is_tenant_member(tenant_id))
+  with check (public.is_tenant_member(tenant_id));
+
+drop policy if exists "bills_member_all" on public.bills;
+create policy "bills_member_all" on public.bills
+  for all using (public.is_tenant_member(tenant_id))
+  with check (public.is_tenant_member(tenant_id));

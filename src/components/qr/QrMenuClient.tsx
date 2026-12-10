@@ -296,13 +296,20 @@ export default function QrMenuClient({
           ? "Submitted via Public QR Menu"
           : `QR Dine-in • Table ${validatedTable?.tableNumber}`,
       customer: customerLabel,
-      items: cart.map((c) => ({
-        id: c.productId,
-        name: c.name,
-        price: c.price,
-        qty: c.qty,
-        lineTotal: Number((c.price * c.qty).toFixed(2)),
-      })),
+      items: cart.map((c) => {
+        const catalogMatch = products.find((m) => m.id === c.productId || m.name === c.name);
+        const safePrice = catalogMatch && Number.isFinite(Number(catalogMatch.price)) && Number(catalogMatch.price) >= 0
+          ? Number(catalogMatch.price)
+          : Math.max(0, Number(c.price) || 0);
+        const safeQty = Math.max(1, Math.min(99, Math.floor(Number(c.qty) || 1)));
+        return {
+          id: catalogMatch ? catalogMatch.id : c.productId,
+          name: catalogMatch ? catalogMatch.name : c.name,
+          price: safePrice,
+          qty: safeQty,
+          lineTotal: Number((safePrice * safeQty).toFixed(2)),
+        };
+      }),
       itemsCount: cart.reduce((sum, c) => sum + c.qty, 0),
       total: grandTotal,
       status: "Pending",
